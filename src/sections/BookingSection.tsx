@@ -67,7 +67,6 @@ export function BookingSection() {
           src="/images/editorial-lacquer.jpg"
           alt=""
           className="h-full w-full object-cover opacity-50"
-          loading="lazy"
         />
         <div className="absolute inset-0 bg-gradient-to-r from-[#160A0D]/92 via-[#2A0B13]/76 to-[#160A0D]/82" />
         <div

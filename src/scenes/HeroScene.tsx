@@ -1,149 +1,122 @@
-import { Suspense, useEffect, useRef } from 'react';
-import * as THREE from 'three';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { ContactShadows, Environment, Lightformer } from '@react-three/drei';
-import { LuxuryPolishBottle } from './LuxuryPolishBottle';
-import { LacquerSculptures } from './LacquerSculptures';
+import { NeutralToneMapping, PerspectiveCamera } from 'three';
 import { CanvasErrorBoundary } from '../components/CanvasErrorBoundary';
+import { AdaptiveDpr } from './adaptiveDpr';
+import { PoshHeroScene, yieldToMain, type SpinInput } from './poshScene';
+import { QUALITY_TIERS, probeQuality, type QualityTier } from './poshQuality';
 import { useReducedMotion } from '../hooks/useReducedMotion';
-import { useMediaQuery } from '../hooks/useMediaQuery';
-import { useWebGLSupport } from '../hooks/useWebGLSupport';
+import type { LacquerFinish } from '../data/poshShades';
 
 interface HeroSceneProps {
-  scrollProgressRef: React.MutableRefObject<number>;
+  scrollProgressRef: MutableRefObject<number>;
   isVisible: boolean;
+  shadeHex: string;
+  finish: LacquerFinish;
   onReady?: () => void;
 }
 
-interface CameraRigProps {
-  scrollProgressRef: React.MutableRefObject<number>;
-  reducedMotion: boolean;
-  isMobile: boolean;
+interface Flags {
+  visible: boolean;
+  reduced: boolean;
 }
 
-function CameraRig({ scrollProgressRef, reducedMotion, isMobile }: CameraRigProps) {
-  const { camera } = useThree();
-  const pointerTarget = useRef({ x: 0, y: 0 });
-  const introProgress = useRef(0);
+function Driver({
+  scene,
+  input,
+  flags,
+  cap,
+  scrollProgressRef,
+}: {
+  scene: PoshHeroScene;
+  input: MutableRefObject<SpinInput>;
+  flags: MutableRefObject<Flags>;
+  cap: number;
+  scrollProgressRef: MutableRefObject<number>;
+}) {
+  const setDpr = useThree((s) => s.setDpr);
+  const [adaptive] = useState(() => new AdaptiveDpr(cap, setDpr));
+  const chained = useRef(false);
+  const step = useRef({ sway: false, reduced: false });
 
-  useEffect(() => {
-    const handlePointerMove = (e: PointerEvent) => {
-      const nx = (e.clientX / window.innerWidth) * 2 - 1;
-      const ny = -(e.clientY / window.innerHeight) * 2 + 1;
-      pointerTarget.current.x = nx;
-      pointerTarget.current.y = ny;
-    };
-    window.addEventListener('pointermove', handlePointerMove, { passive: true });
-    return () => window.removeEventListener('pointermove', handlePointerMove);
-  }, []);
+  useFrame((state, delta) => {
+    const f = flags.current;
+    input.current.scroll = scrollProgressRef.current;
+    step.current.sway = f.visible && !f.reduced;
+    step.current.reduced = f.reduced;
 
-  useFrame((_, delta) => {
-    const scroll = scrollProgressRef.current;
-
-    // Smooth cinematic camera approach on initial entrance
-    introProgress.current = Math.min(1, introProgress.current + delta * 0.55);
-    const easedIntro = 1 - Math.pow(1 - introProgress.current, 3);
-
-    const baseZ = isMobile ? 9.3 : 7.65;
-    const introOffsetZ = reducedMotion ? 0 : (1 - easedIntro) * 1.65;
-    const scrollZ = -scroll * 1.15;
-
-    // Bottle framed heroically on the right half on desktop so left editorial typography breathes cleanly
-    const desktopOffsetX = isMobile ? 0 : -1.3;
-    const mouseX = reducedMotion || isMobile ? 0 : pointerTarget.current.x * 0.36;
-    const mouseY = reducedMotion || isMobile ? 0 : pointerTarget.current.y * 0.22;
-
-    const targetX = desktopOffsetX + mouseX + scroll * 0.35;
-    const targetY = (isMobile ? -0.55 : 0.25) + mouseY - scroll * 0.28;
-    const targetZ = baseZ + introOffsetZ + scrollZ;
-
-    const smooth = 1 - Math.exp(-delta * 3.8);
-    camera.position.x = THREE.MathUtils.lerp(camera.position.x, targetX, smooth);
-    camera.position.y = THREE.MathUtils.lerp(camera.position.y, targetY, smooth);
-    camera.position.z = THREE.MathUtils.lerp(camera.position.z, targetZ, smooth);
-
-    camera.lookAt(isMobile ? 0 : -0.92, (isMobile ? -0.62 : 0.28) + scroll * 0.12, 0);
+    const moving = scene.update(Math.min(delta, 1 / 20), input.current, step.current);
+    if (state.camera instanceof PerspectiveCamera) {
+      scene.applyCamera(state.camera);
+    }
+    if (chained.current) {
+      adaptive.frame(delta * 1000, performance.now());
+    }
+    chained.current = moving && f.visible;
+    if (chained.current) {
+      state.invalidate();
+    }
   });
 
   return null;
 }
 
-function StudioLighting({ isMobile }: { isMobile: boolean }) {
-  return (
-    <>
-      <ambientLight intensity={0.28} color="#f5e6d8" />
+function Warmup({
+  scene: posh,
+  flags,
+  onReady,
+}: {
+  scene: PoshHeroScene;
+  flags: MutableRefObject<Flags>;
+  onReady?: () => void;
+}) {
+  const gl = useThree((s) => s.gl);
+  const threeScene = useThree((s) => s.scene);
+  const camera = useThree((s) => s.camera);
+  const invalidate = useThree((s) => s.invalidate);
 
-      {/* Warm Ivory Key Studio Light */}
-      <spotLight
-        position={[5.5, 6.5, 6]}
-        angle={0.42}
-        penumbra={0.85}
-        intensity={2.6}
-        color="#FFF3E4"
-        castShadow={!isMobile}
-      />
+  useEffect(() => {
+    let alive = true;
+    yieldToMain()
+      .then(() => {
+        if (!alive) return;
+        return gl.compileAsync(threeScene, camera);
+      })
+      .catch(() => undefined)
+      .then(() => {
+        if (!alive) return;
+        posh.startLights(flags.current.reduced);
+        invalidate();
+        requestAnimationFrame(() => {
+          if (alive && onReady) onReady();
+        });
+      });
 
-      {/* Deep Rose-Burgundy Back Rim Light to illuminate crystal glass & lacquer core */}
-      <pointLight position={[-4.5, 1.2, -3.5]} intensity={3.2} color="#B84B66" distance={14} />
+    return () => {
+      alive = false;
+    };
+  }, [gl, threeScene, camera, invalidate, onReady, posh, flags]);
 
-      {/* Champagne Specular Fill */}
-      <pointLight position={[3.8, -1.8, 3.2]} intensity={1.7} color="#D4B582" distance={12} />
+  return null;
+}
 
-      {/* Crisp Overhead Accent */}
-      <directionalLight position={[0, 7, 2]} intensity={0.8} color="#F7E8D8" />
+function Framing({ scene }: { scene: PoshHeroScene }) {
+  const camera = useThree((s) => s.camera);
+  const width = useThree((s) => s.size.width);
+  const height = useThree((s) => s.size.height);
+  const invalidate = useThree((s) => s.invalidate);
 
-      {/* Procedural Commercial Studio Softboxes (Zero external HDR CDN dependency) */}
-      <Environment resolution={isMobile ? 128 : 256} frames={1}>
-        <group rotation={[0, 0, 0]}>
-          {/* Razor-sharp vertical studio key strip for authentic glass specular */}
-          <Lightformer
-            form="rect"
-            intensity={4.5}
-            color="#FFF7EE"
-            scale={[1.4, 9, 1]}
-            position={[4.5, 1, 3.5]}
-            target={[0, 0, 0]}
-          />
-          {/* Secondary champagne side strip */}
-          <Lightformer
-            form="rect"
-            intensity={3.0}
-            color="#DFC08D"
-            scale={[1.1, 8, 1]}
-            position={[-4.8, 0.5, 2.5]}
-            target={[0, 0, 0]}
-          />
-          {/* Overhead soft diffuser ring */}
-          <Lightformer
-            form="ring"
-            intensity={2.4}
-            color="#F5E5D5"
-            scale={[5, 5, 1]}
-            position={[0, 6.5, 0]}
-            rotation={[Math.PI / 2, 0, 0]}
-          />
-          {/* Warm burgundy back glow */}
-          <Lightformer
-            form="circle"
-            intensity={3.8}
-            color="#9C2D47"
-            scale={[6, 6, 1]}
-            position={[-1.5, -0.5, -5.5]}
-            target={[0, 0, 0]}
-          />
-          {/* Soft blush floor bounce */}
-          <Lightformer
-            form="rect"
-            intensity={1.1}
-            color="#B18A77"
-            scale={[10, 10, 1]}
-            position={[0, -5, 0]}
-            rotation={[-Math.PI / 2, 0, 0]}
-          />
-        </group>
-      </Environment>
-    </>
-  );
+  useEffect(() => {
+    if (!(camera instanceof PerspectiveCamera)) return;
+    const compact = width < 1024;
+    const aspect = width / Math.max(1, height);
+    const pull = compact ? 1 / Math.min(1, aspect / 0.62) : 1 / Math.min(1, aspect / 1.38);
+    scene.setFraming(Math.min(pull, 1.45), compact);
+    scene.applyCamera(camera, true);
+    invalidate();
+  }, [camera, width, height, invalidate, scene]);
+
+  return null;
 }
 
 function HeroFallbackVisual() {
@@ -159,64 +132,242 @@ function HeroFallbackVisual() {
   );
 }
 
-export function HeroScene({ scrollProgressRef, isVisible, onReady }: HeroSceneProps) {
-  const reducedMotion = useReducedMotion();
-  const isMobile = useMediaQuery('(max-width: 1023px)');
-  const webglSupported = useWebGLSupport();
+function LiveHeroCanvas({
+  tier,
+  scene,
+  scrollProgressRef,
+  isVisible,
+  shadeHex,
+  finish,
+  reducedMotion,
+  onReady,
+  onFail,
+}: HeroSceneProps & {
+  tier: QualityTier;
+  scene: PoshHeroScene;
+  reducedMotion: boolean;
+  onFail: () => void;
+}) {
+  const settings = QUALITY_TIERS[tier];
+  const [cap] = useState(() => Math.min(window.devicePixelRatio || 1, settings.dprCap));
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const input = useRef<SpinInput>({
+    target: 0,
+    velocity: 0,
+    dragging: false,
+    scroll: scrollProgressRef.current,
+    pointerX: 0,
+    pointerY: 0,
+  });
+  const flags = useRef<Flags>({ visible: isVisible, reduced: reducedMotion });
+  const invalidateRef = useRef<(() => void) | null>(null);
+  const firstLookRef = useRef(true);
+  const [dragging, setDragging] = useState(false);
 
-  if (!webglSupported) {
+  // Sync reduced motion preference
+  useEffect(() => {
+    flags.current.reduced = reducedMotion;
+    invalidateRef.current?.();
+  }, [reducedMotion]);
+
+  // Sync visibility + document tab visibility
+  useEffect(() => {
+    const sync = () => {
+      const active = isVisible && document.visibilityState === 'visible';
+      const prev = flags.current.visible;
+      flags.current.visible = active;
+      if (active && !prev) invalidateRef.current?.();
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => document.removeEventListener('visibilitychange', sync);
+  }, [isVisible]);
+
+  // Trigger shader tween + champagne studio light sweep on shade or finish change
+  useEffect(() => {
+    const instant = firstLookRef.current || flags.current.reduced;
+    firstLookRef.current = false;
+    scene.setLook(shadeHex, finish, instant);
+    invalidateRef.current?.();
+  }, [scene, shadeHex, finish]);
+
+  // Wake render loop when page scrolls while hero is visible
+  useEffect(() => {
+    const onScroll = () => {
+      if (flags.current.visible) {
+        input.current.scroll = scrollProgressRef.current;
+        invalidateRef.current?.();
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [scrollProgressRef]);
+
+  // Subtle ambient pointer parallax on desktop
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      if (!flags.current.visible || flags.current.reduced) return;
+      input.current.pointerX = (e.clientX / window.innerWidth) * 2 - 1;
+      input.current.pointerY = -(e.clientY / window.innerHeight) * 2 + 1;
+      invalidateRef.current?.();
+    };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => window.removeEventListener('pointermove', onPointerMove);
+  }, []);
+
+  // Interactive horizontal drag-to-spin with momentum inertia (preserves vertical page scroll)
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    let lastX = 0;
+    let lastT = 0;
+    let pointerId = -1;
+
+    const down = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      pointerId = e.pointerId;
+      lastX = e.clientX;
+      lastT = e.timeStamp;
+      input.current.dragging = true;
+      input.current.velocity = 0;
+      setDragging(true);
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable
+      }
+      invalidateRef.current?.();
+    };
+
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId || !input.current.dragging) return;
+      const dx = e.clientX - lastX;
+      const dt = Math.max(1, e.timeStamp - lastT) / 1000;
+      const step = (dx / Math.max(240, el.clientWidth)) * Math.PI * 1.8;
+      input.current.target += step;
+      input.current.velocity = input.current.velocity * 0.6 + (step / dt) * 0.4;
+      lastX = e.clientX;
+      lastT = e.timeStamp;
+      invalidateRef.current?.();
+    };
+
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      pointerId = -1;
+      input.current.dragging = false;
+      setDragging(false);
+      if (e.timeStamp - lastT > 80) input.current.velocity = 0;
+      input.current.velocity = Math.max(-6, Math.min(6, input.current.velocity));
+      invalidateRef.current?.();
+    };
+
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    return () => {
+      el.removeEventListener('pointerdown', down);
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+    };
+  }, []);
+
+  return (
+    <div
+      ref={wrapRef}
+      className={`h-full w-full touch-pan-y select-none ${
+        dragging ? 'cursor-grabbing' : 'cursor-grab'
+      }`}
+      aria-label="Interactive 3D nail polish bottle showcase — drag horizontally to rotate"
+      role="img"
+    >
+      <Canvas
+        frameloop="demand"
+        dpr={cap}
+        camera={{ fov: 30, near: 0.1, far: 45, position: [-2.4, 1.9, 8.2] }}
+        gl={{
+          antialias: settings.antialias,
+          alpha: true,
+          powerPreference: 'high-performance',
+        }}
+        onCreated={({ gl, invalidate }) => {
+          gl.toneMapping = NeutralToneMapping;
+          gl.toneMappingExposure = 1.08;
+          gl.setClearColor(0x000000, 0);
+          invalidateRef.current = () => invalidate();
+          gl.domElement.addEventListener(
+            'webglcontextlost',
+            (e) => {
+              e.preventDefault();
+              onFail();
+            },
+            { once: true }
+          );
+          invalidate();
+        }}
+      >
+        <primitive object={scene.root} />
+        <Driver
+          scene={scene}
+          input={input}
+          flags={flags}
+          cap={cap}
+          scrollProgressRef={scrollProgressRef}
+        />
+        <Framing scene={scene} />
+        <Warmup scene={scene} flags={flags} onReady={onReady} />
+      </Canvas>
+    </div>
+  );
+}
+
+export function HeroScene(props: HeroSceneProps) {
+  const reducedMotion = useReducedMotion();
+  const [probe] = useState(() => probeQuality());
+  const [scene, setScene] = useState<PoshHeroScene | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!probe.ok) {
+      setFailed(true);
+      return;
+    }
+    let alive = true;
+    let built: PoshHeroScene | null = null;
+    PoshHeroScene.create(QUALITY_TIERS[probe.tier])
+      .then((s) => {
+        built = s;
+        if (alive) setScene(s);
+        else s.dispose();
+      })
+      .catch(() => {
+        if (alive) setFailed(true);
+      });
+
+    return () => {
+      alive = false;
+      built?.dispose();
+    };
+  }, [probe]);
+
+  if (failed || !probe.ok) {
     return <HeroFallbackVisual />;
   }
 
   return (
     <CanvasErrorBoundary fallback={<HeroFallbackVisual />}>
-      <div className="h-full w-full" aria-hidden="true">
-        <Canvas
-          frameloop={isVisible ? 'always' : 'demand'}
-          dpr={isMobile ? [1, 1.5] : [1, 1.75]}
-          camera={{ position: [isMobile ? 0 : -1.3, 0.25, isMobile ? 10.6 : 9.1], fov: 36, near: 0.1, far: 45 }}
-          gl={{
-            antialias: true,
-            alpha: true,
-            powerPreference: 'high-performance',
-            toneMapping: THREE.ACESFilmicToneMapping,
-            toneMappingExposure: 1.12,
-          }}
-          onCreated={() => {
-            if (onReady) onReady();
-          }}
-        >
-          <Suspense fallback={null}>
-            <fog attach="fog" args={['#181112', 9, 20]} />
-            <StudioLighting isMobile={isMobile} />
-            <CameraRig
-              scrollProgressRef={scrollProgressRef}
-              reducedMotion={reducedMotion}
-              isMobile={isMobile}
-            />
-            <LuxuryPolishBottle
-              scrollProgressRef={scrollProgressRef}
-              reducedMotion={reducedMotion}
-              isMobile={isMobile}
-            />
-            <LacquerSculptures
-              scrollProgressRef={scrollProgressRef}
-              reducedMotion={reducedMotion}
-              isMobile={isMobile}
-            />
-            {!isMobile && (
-              <ContactShadows
-                position={[0, -2.05, 0]}
-                opacity={0.45}
-                scale={7.5}
-                blur={2.8}
-                far={4.2}
-                color="#0A0406"
-              />
-            )}
-          </Suspense>
-        </Canvas>
-      </div>
+      {scene ? (
+        <LiveHeroCanvas
+          {...props}
+          tier={probe.tier}
+          scene={scene}
+          reducedMotion={reducedMotion}
+          onFail={() => setFailed(true)}
+        />
+      ) : (
+        <div className="h-full w-full bg-transparent" aria-hidden="true" />
+      )}
     </CanvasErrorBoundary>
   );
 }
