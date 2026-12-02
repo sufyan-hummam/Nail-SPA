@@ -98,7 +98,7 @@ export function HeroSection() {
         aria-hidden="true"
       />
       <div
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[56%] bg-gradient-to-t from-[#161011] via-[#161011]/85 to-transparent md:h-44 md:via-[#161011]/60"
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[56%] bg-gradient-to-t from-[#161011] via-[#161011]/85 to-transparent lg:h-44 lg:via-[#161011]/60"
         aria-hidden="true"
       />
 
@@ -108,7 +108,7 @@ export function HeroSection() {
       {/* Main Editorial Hero Composition */}
       <div
         ref={contentRef}
-        className="relative z-30 mx-auto flex w-full max-w-[1400px] flex-1 flex-col justify-end px-6 pb-8 pt-40 md:justify-center md:px-10 md:pb-10 md:pt-0 lg:px-14"
+        className="relative z-30 mx-auto flex w-full max-w-[1400px] flex-1 flex-col justify-end px-6 pb-8 pt-40 md:px-10 md:pb-10 lg:justify-center lg:px-14 lg:pt-0"
       >
         <div className="max-w-xl lg:max-w-2xl">
           <p

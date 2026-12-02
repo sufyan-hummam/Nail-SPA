@@ -161,7 +161,7 @@ function HeroFallbackVisual() {
 
 export function HeroScene({ scrollProgressRef, isVisible, onReady }: HeroSceneProps) {
   const reducedMotion = useReducedMotion();
-  const isMobile = useMediaQuery('(max-width: 767px)');
+  const isMobile = useMediaQuery('(max-width: 1023px)');
   const webglSupported = useWebGLSupport();
 
   if (!webglSupported) {
